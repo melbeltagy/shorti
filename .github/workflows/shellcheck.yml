@@ -25,3 +25,8 @@ jobs:
         with:
           severity: warning           # fail on warnings and above
           check_together: "yes"       # treat sourced files as one unit
+
+      # Clean load, `<cmd> help` for every command, and the `shorti` list
+      # matching them. Same script contributors run locally.
+      - name: Repo checks
+        run: scripts/check.bash

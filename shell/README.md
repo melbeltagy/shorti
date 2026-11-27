@@ -1,14 +1,14 @@
-# shell: `sn`, `ds`, `aup` helpers
+# shell: `sn`, `ds`, `pkgup` helpers
 
-System upkeep for an apt + snap box, plus the shared bits (`print`, `_shorti_require`) the other folders build on. `[sudo]` in any help output marks a command that needs root.
+System upkeep for an apt + snap box, plus the `shorti` list and a few aliases. The shared helpers the other folders build on live in [`lib/`](../lib/helpers.bash). `[sudo]` in any help output marks a command that needs root.
 
-- **`aup`** full update: `apt update`, `upgrade`, `autoremove --purge`, `autoclean`, then `snap refresh` when snapd is present, then a reboot-required check. Stays on `upgrade` rather than `full-upgrade` so an unattended `-y` never removes packages.
+- **`pkgup`** full update: `apt update`, `upgrade`, `autoremove --purge`, `clean`, then, when snapd is present, `snap refresh` and `sn clean` (which asks before each of its stages), then a reboot-required check. It stops at the first step that fails, and stays on `upgrade` rather than `full-upgrade` so an unattended `-y` never removes packages.
 - **`sn`** snap: `up` (refresh), `orphans` (report), `clean` (old revisions, orphans, cache)
 - **`ds`** disk space: `usage` (free space and what is reclaimable), `top` (ncdu), `clean`
 - **`shorti`** lists every helper in the repo
-- Aliases: `o`, `cls`, `ll`, and `lls` when [lsd](https://github.com/lsd-rs/lsd) is installed
+- Aliases: `o` (`xdg-open .`), `cls`, `ll`, and `lls` when [lsd](https://github.com/lsd-rs/lsd) is installed
 
-Run `sn help` or `ds help` for the full command list with examples.
+Run `sn help`, `ds help` or `pkgup help` for the full command list with examples.
 
 Worth knowing:
 
@@ -24,5 +24,5 @@ Worth knowing:
 
 General ones live in the [root README](../README.md#prerequisites). Specific to these helpers:
 
-- `sudo` for `aup`, `sn up`, `sn clean` and `ds clean`; `sn orphans` and `ds usage` need none
+- `sudo` for `pkgup`, `sn up`, `sn clean` and `ds clean`; `sn orphans` and `ds usage` need none
 - `snap` is optional and skipped when absent; `ncdu` is only needed by `ds top`

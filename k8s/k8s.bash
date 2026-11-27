@@ -1,406 +1,304 @@
-function _k_get() {
-		if [ -z "$1" ]; then
-			echo "Usage: k get <resource> [pattern ...]"
-			return
-		fi
-		local RESOURCE="$1"
-		shift
-		if [ -z "$1" ]; then
-			kubectl get "$RESOURCE" --all-namespaces --output=wide
-		else
-			local PATTERN
-			PATTERN="$(IFS="|"; echo "$*")"
-			kubectl get "$RESOURCE" --all-namespaces --output=wide | grep -E "$PATTERN"
-		fi
+# kubectl shortcuts. Every command works in the current namespace; listing commands take -A for all.
+
+_k_usage() {
+  echo "Usage: k $1" >&2
+  return 1
 }
 
-function _k_describe() {
-		if [ -z "$1" ]; then
-			echo "Usage: k desc <resource> <name/pattern>"
-			return
-		fi
-		local RESOURCE="$1"
-		shift
-		if [ -z "$1" ]; then
-			kubectl describe "$RESOURCE"
-		else
-			local PATTERN
-			PATTERN="$(IFS="|"; echo "$*")"
-			local NAMES
-			NAMES=$(kubectl get "$RESOURCE" -o name | grep -E "$PATTERN")
-			if [ -z "$NAMES" ]; then
-				echo "No $RESOURCE match the pattern."
-				return
-			fi
-			for n in $NAMES; do
-				kubectl describe "$n"
-			done
-		fi
+# Split -A out of the args, wherever it appears: $1 and $2 name the caller's arrays.
+_k_scope() {
+  local -n _scope="$1" _args="$2"
+  shift 2
+  local a
+  for a in "$@"; do
+    if [ "$a" = -A ]; then _scope=(--all-namespaces); else _args+=("$a"); fi
+  done
 }
 
-function _k_logs() {
-		local FOLLOW=""
-		if [ "$1" = "-f" ]; then
-			FOLLOW="-f"
-			shift
-		fi
-		if [ -z "$1" ]; then
-			echo "Usage: k logs [-f] <pod> [container]"
-			return
-		fi
-		if [ -z "$2" ]; then
-			kubectl logs $FOLLOW "$1"
-		else
-			kubectl logs $FOLLOW "$1" -c "$2"
-		fi
+_k_get() {
+  local scope=() args=() table
+  _k_scope scope args "$@"
+  set -- "${args[@]}"
+  if [ -z "${1:-}" ]; then _k_usage "get <resource> [-A] [pattern ...]"; return 1; fi
+  table=$(kubectl get "$1" "${scope[@]}" --output=wide) || return $?
+  # Nothing found: kubectl already said so on stderr.
+  [ -n "$table" ] || return 0
+  _shorti_print_matches "$table" "$1" cat "${@:2}"
 }
 
-function _k_ctx() {
-		if [ "$1" = "help" ]; then
-			echo "Usage: k ctx [context]"
-			echo "  No args: list contexts and show current"
-			echo "  With arg: switch to that context"
-			return
-		fi
-		if [ -z "$1" ]; then
-			kubectl config get-contexts
-		else
-			kubectl config use-context "$1"
-		fi
+# The NAME column of the rows of `kubectl get <resource>` matching the patterns.
+_k_names() {
+  local resource="$1" table rows
+  shift
+  table=$(kubectl get "$resource") || return 1
+  rows=$(_shorti_rows "$table" "$resource" "$@") || return 1
+  awk '{print $1}' <<< "$rows"
 }
 
-function _k_top() {
-		local RES="${1:-pods}"
-		[ $# -gt 0 ] && shift
-		case "$RES" in
-			pods|po)    kubectl top pods --all-namespaces "$@" ;;
-			nodes|no)   kubectl top nodes "$@" ;;
-			help|*)     echo "Usage: k top [pods|nodes]" ;;
-		esac
+_k_desc() {
+  if [ -z "${1:-}" ] || [ -z "${2:-}" ]; then _k_usage "desc <resource> <pattern ...>"; return 1; fi
+  local resource="$1" names
+  shift
+  names=$(_k_names "$resource" "$@") || return 1
+  xargs -r kubectl describe "$resource" <<< "$names"
 }
 
-function _k_events() {
-		if [ -z "$1" ]; then
-			kubectl get events --all-namespaces --sort-by=.lastTimestamp
-		else
-			local PATTERN
-			PATTERN="$(IFS="|"; echo "$*")"
-			kubectl get events --all-namespaces --sort-by=.lastTimestamp | grep -E "^NAMESPACE|^LAST|$PATTERN"
-		fi
+_k_del() {
+  if [ -z "${1:-}" ] || [ -z "${2:-}" ]; then _k_usage "del <resource> <pattern ...>"; return 1; fi
+  local resource="$1" table rows
+  shift
+  table=$(kubectl get "$resource") || return 1
+  rows=$(_shorti_rows "$table" "$resource" "$@") || return 1
+  _shorti_confirm_rm "$table" "$resource" "$rows" || return 0
+  awk '{print $1}' <<< "$rows" | _shorti_remove "$resource" kubectl delete "$resource"
 }
 
-function _k_restart() {
-		if [ -z "$1" ]; then
-			echo "Usage: k restart <deployment>"
-			return
-		fi
-		kubectl rollout restart deployment "$1"
+# -f starts from the last 100 lines: following a long-lived pod from the start floods the terminal.
+_k_logs() {
+  local follow=() container=()
+  if [ "${1:-}" = -f ]; then follow=(-f --tail=100); shift; fi
+  if [ -z "${1:-}" ]; then _k_usage "logs [-f] <pod> [container]"; return 1; fi
+  [ -n "${2:-}" ] && container=(-c "$2")
+  kubectl logs "${follow[@]}" "$1" "${container[@]}"
 }
 
-function _k_exec() {
-		if [ -z "$1" ]; then
-			echo "Usage: k exec <pod> [container] [cmd]"
-			return
-		fi
-		# No container and no cmd -> default to sh in pod
-		if [ -z "$2" ]; then
-			kubectl exec -it "$1" -- /bin/sh
-		# If second arg looks like a command, run it in the pod (no container)
-		elif [[ "$2" == /* || "$2" == "sh" || "$2" == "bash" ]]; then
-			kubectl exec -it "$1" -- "${@:2}"
-		# Container specified
-		else
-			if [ -z "$3" ]; then
-				kubectl exec -it "$1" -c "$2" -- /bin/sh
-			else
-				kubectl exec -it "$1" -c "$2" -- "${@:3}"
-			fi
-		fi
+# The command always follows `--`, so a container is never mistaken for a command.
+_k_exec() {
+  if [ -z "${1:-}" ] || [ "$1" = -- ]; then _k_usage "exec <pod> [container] [-- cmd ...]"; return 1; fi
+  local pod="$1" container=()
+  shift
+  if [ -n "${1:-}" ] && [ "$1" != -- ]; then container=(-c "$1"); shift; fi
+  case "${1:-}" in
+    "") set -- /bin/sh ;;
+    --) shift; [ $# -gt 0 ] || set -- /bin/sh ;;
+    *) _k_usage "exec <pod> [container] [-- cmd ...]"; return 1 ;;
+  esac
+  kubectl exec -it "$pod" "${container[@]}" -- "$@"
 }
 
-function _k_bash() {
-		if [ -z "$1" ]; then
-			echo "Usage: k bash <pod> [container]"
-			return
-		fi
-		if [ -z "$2" ]; then
-			kubectl exec -it "$1" -- /bin/bash
-		else
-			kubectl exec -it "$1" -c "$2" -- /bin/bash
-		fi
+# `k bash` and `k sh`: $1 is the shell.
+_k_shell() {
+  if [ -z "${2:-}" ]; then _k_usage "$1 <pod> [container]"; return 1; fi
+  _k_exec "$2" ${3:+"$3"} -- "/bin/$1"
 }
 
-function _k_sh() {
-		if [ -z "$1" ]; then
-			echo "Usage: k sh <pod> [container]"
-			return
-		fi
-		if [ -z "$2" ]; then
-			kubectl exec -it "$1" -- /bin/sh
-		else
-			kubectl exec -it "$1" -c "$2" -- /bin/sh
-		fi
+_k_ctx() {
+  case "${1:-}" in
+    help) _k_ctx_help ;;
+    "") kubectl config get-contexts ;;
+    *) kubectl config use-context "$1" ;;
+  esac
 }
 
-function _k_apply() {
-		if [ -z "$1" ]; then
-			echo "Usage: k apply <file>"
-			return
-		fi
-		kubectl apply -f "$1"
+_k_top() {
+  local scope=() args=() what
+  _k_scope scope args "$@"
+  set -- "${args[@]}"
+  what="${1:-pods}"
+  [ $# -gt 0 ] && shift
+  case "$what" in
+    po | pod | pods) kubectl top pods "${scope[@]}" "$@" ;;
+    no | node | nodes) kubectl top nodes "$@" ;;
+    *) _k_usage "top [-A] [pods|nodes]"; return 1 ;;
+  esac
 }
 
-function _k_delete() {
-		if [ -z "$1" ] || [ -z "$2" ]; then
-			echo "Usage: k del <resource> <name/pattern>"
-			return
-		fi
-		local RESOURCE="$1"
-		shift
-		local PATTERN NAMES
-		PATTERN="$(IFS="|"; echo "$*")"
-		NAMES=$(kubectl get "$RESOURCE" -o name | grep -E "$PATTERN")
-		if [ -z "$NAMES" ]; then
-			echo "No $RESOURCE match the pattern."
-			return
-		fi
-		echo "Deleting:"
-		echo "$NAMES"
-		read -rp "Continue? (y/N): " confirm
-		if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-			echo "$NAMES" | xargs kubectl delete
-		else
-			echo "Operation cancelled."
-		fi
+_k_events() {
+  local scope=() args=() table
+  _k_scope scope args "$@"
+  table=$(kubectl get events "${scope[@]}" --sort-by=.lastTimestamp) || return $?
+  [ -n "$table" ] || return 0
+  _shorti_print_matches "$table" events cat "${args[@]}"
 }
 
-function _k_cp() {
-		if [ $# -ne 2 ]; then
-			echo "Usage: k cp <src> <dest>"
-			return
-		fi
-		kubectl cp "$1" "$2"
+_k_restart() {
+  if [ -z "${1:-}" ]; then _k_usage "restart <deployment>"; return 1; fi
+  kubectl rollout restart deployment "$1"
 }
 
-function _k_edit() {
-		if [ -z "$1" ] || [ -z "$2" ]; then
-			echo "Usage: k edit <resource> <name>"
-			return
-		fi
-		kubectl edit "$1" "$2"
+_k_apply() {
+  if [ -z "${1:-}" ]; then _k_usage "apply <file>"; return 1; fi
+  kubectl apply -f "$1"
 }
 
-function _k_port_forward() {
-		if [ $# -ne 2 ]; then
-			echo "Usage: k pf <pod/svc> <local>:<remote>"
-			return
-		fi
-		kubectl port-forward "$1" "$2"
+_k_cp() {
+  if [ $# -ne 2 ]; then _k_usage "cp <src> <dest>"; return 1; fi
+  kubectl cp "$1" "$2"
 }
 
-function _k_types() {
-		echo "Listing all resource types available to kubectl (all namespaces):"
-		kubectl api-resources --verbs=list
+_k_edit() {
+  if [ -z "${1:-}" ] || [ -z "${2:-}" ]; then _k_usage "edit <resource> <name>"; return 1; fi
+  kubectl edit "$1" "$2"
 }
 
-function _k_ls() {
-	if [ "$1" = "help" ] || [ "$1" = "--help" ]; then
-		echo "Usage: k ls [types] [filter ...]"
-		echo "  types: comma-separated resource types (e.g. po,svc,deploy,ns)"
-		echo "  filter: one or more patterns to grep/filter the output"
-		echo ""
-		echo "Supported resource types:"
-		echo "  ns, namespace, namespaces"
-		echo "  po, pod, pods"
-		echo "  svc, service, services"
-		echo "  deploy, deployment, deployments"
-		echo "  sts, statefulset, statefulsets"
-		echo "  ing, ingress, ingresses"
-		echo "  cm, configmap, configmaps"
-		echo "  pvc, persistentvolumeclaim, persistentvolumeclaims"
-		echo "  pv, persistentvolume, persistentvolumes"
-		echo "  sc, storageclass, storageclasses"
-		echo "  ip, ipaddress, ipaddresses"
-		echo "  endpointslices"
-		echo ""
-		echo "Note: 'k ls' lists resources in ALL namespaces."
-		echo "      To list resources of a specific type in specific namespace, use 'k ns <namespace>' then use 'k get <type>' instead."
-		echo ""
-		echo "Examples:"
-		echo "  k ls"
-		echo "  k ls po,svc,deployment pod_name_to_filter"
-		echo "  k ls ns"
-		return
-	fi
-	if [ -z "$1" ]; then
-		echo "Listing common resources in all namespaces:"
-		echo ""
-		echo "==============         namespaces          =============="
-		kubectl get namespaces --output=wide
-		echo ""
-		echo "==============          pods (po)           =============="
-		kubectl get pods --all-namespaces --output=wide
-		echo ""
-		echo "==============      ipaddresses (ip)        =============="
-		kubectl get ip --all-namespaces --output=wide
-		echo ""
-		echo "==============       services (svc)         =============="
-		kubectl get svc --all-namespaces --output=wide
-		echo ""
-		echo "==============    deployments (deploy)      =============="
-		kubectl get deploy --all-namespaces --output=wide
-		echo ""
-		echo "==============     statefulsets (sts)       =============="
-		kubectl get sts --all-namespaces --output=wide
-		echo ""
-		echo "==============       ingresses (ing)        =============="
-		kubectl get ing --all-namespaces --output=wide
-		echo ""
-		echo "==============       configmaps (cm)        =============="
-		kubectl get cm --all-namespaces --output=wide
-		echo ""
-		echo "============== persistentvolumeclaims (pvc) =============="
-		kubectl get pvc --all-namespaces --output=wide
-		echo ""
-		echo "==============     persistentvolumes (pv)   =============="
-		kubectl get pv --all-namespaces --output=wide
-		echo ""
-		echo "==============      storageclasses (sc)     =============="
-		kubectl get sc --all-namespaces --output=wide
-		echo ""
-		echo "==============        endpointslices        =============="
-		kubectl get endpointslices --all-namespaces --output=wide
-	else
-		local TYPES="$1"
-		shift
-		local FILTERS="$*"
-		IFS=',' read -ra TYPE_ARR <<< "$TYPES"
-		for TYPE in "${TYPE_ARR[@]}"; do
-			if [ "$TYPE" = "ns" ] || [ "$TYPE" = "namespace" ] || [ "$TYPE" = "namespaces" ]; then
-				if [ -z "$FILTERS" ]; then
-					kubectl get namespaces --output=wide
-				else
-					kubectl get namespaces --output=wide | grep -E "$(IFS="|"; echo "$FILTERS")"
-				fi
-			else
-				if [ -z "$FILTERS" ]; then
-					kubectl get "$TYPE" --all-namespaces --output=wide
-				else
-					kubectl get "$TYPE" --all-namespaces --output=wide | grep -E "$(IFS="|"; echo "$FILTERS")"
-				fi
-			fi
-		done
-	fi
+_k_pf() {
+  if [ $# -ne 2 ]; then _k_usage "pf <pod/svc> <local>:<remote>"; return 1; fi
+  kubectl port-forward "$1" "$2"
 }
 
-function _k_ns() {
-	if [ "$1" = "help" ] || [ "$1" = "--help" ]; then
-		echo "Usage: k ns [namespace]"
-		echo "  Switch active namespace for kubectl context."
-		echo "  If no namespace is given, resets to 'default'."
-		echo ""
-		echo "Examples:"
-		echo "  k ns my-namespace"
-		echo "  k ns           # reset to default namespace"
-		return
-	fi
-	if [ -z "$1" ]; then
-		echo "Switching to default namespace..."
-		kubectl config set-context --current --namespace=default
-		echo "Namespace set to 'default'."
-	else
-		echo "Switching to namespace '$1'..."
-		kubectl config set-context --current --namespace="$1"
-		echo "Namespace set to '$1'."
-	fi
+# The default `k ls` types, minus any the cluster does not serve (ipaddresses is
+# missing on older clusters). api-resources names non-core types as plural.group.
+_k_served_types() {
+  local -A served=()
+  local r t
+  while IFS= read -r r; do served[${r%%.*}]=1; done < <(kubectl api-resources -o name)
+  for t in namespaces pods ipaddresses services deployments statefulsets ingresses configmaps \
+    persistentvolumeclaims persistentvolumes storageclasses endpointslices; do
+    if [[ -v served[$t] ]]; then echo "$t"; fi
+  done
 }
 
-function _k_tail() {
-		# Usage: k tail <pod> [container] [lines]
-		if [ -z "$1" ]; then
-			echo "Usage: k tail <pod> [container] [lines]"
-			return
-		fi
-		local POD="$1"
-		local CONTAINER="$2"
-		local LINES="${3:-100}"
-
-		if [ -z "$CONTAINER" ]; then
-			kubectl logs -f --tail="$LINES" "$POD"
-		else
-			kubectl logs -f --tail="$LINES" -c "$CONTAINER" "$POD"
-		fi
+# One `k ls` section per type: a heading, then `k get` for it.
+_k_ls_types() {
+  local types="$1" t
+  shift
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    _shorti_print "**** $t"
+    _k_get "$t" "$@"
+    echo ""
+  done <<< "$types"
 }
 
-function _k_help() {
-	cat <<'EOF'
-Usage: k <command> [args...]
+_k_ls() {
+  if [ "${1:-}" = help ]; then _k_ls_help; return; fi
+  local scope=() args=() types
+  _k_scope scope args "$@"
+  set -- "${args[@]}"
+  if [ $# -gt 0 ]; then
+    types=${1//,/$'\n'}
+    shift
+  else
+    types=$(_k_served_types) || return $?
+  fi
+  _k_ls_types "$types" "${scope[@]/--all-namespaces/-A}" "$@"
+}
+
+_k_ns() {
+  case "${1:-}" in
+    help) _k_ns_help ;;
+    "") _k_ns_current ;;
+    *) kubectl config set-context --current --namespace="$1" ;;
+  esac
+}
+
+_k_ns_current() {
+  local ns
+  ns=$(kubectl config view --minify -o jsonpath='{..namespace}') || return $?
+  echo "${ns:-default}"
+}
+
+_k_ls_help() {
+  cat <<'EOF'
+Usage: k ls [types] [-A] [filter ...]
 Commands:
-  get <resource> [pattern ...]    List resources (pods, svc, deploy, etc.) in all namespaces
-  desc <resource> <name/pattern>  Describe resource(s)
-  logs [-f] <pod> [container]     Show logs for pod (optionally container; -f to follow)
-  ctx [context]                   List/switch kubectl contexts
-  top [pods|nodes]                Show CPU/MEM usage
-  events [pattern ...]            Show recent cluster events (filter optional)
-  restart <deployment>            Roll-restart a deployment
-  exec <pod> [container] [cmd]    Exec into pod (optionally specify container and command)
-  bash <pod> [container]          Exec bash in pod
-  sh <pod> [container]            Exec sh in pod
-  apply <file>                    Apply manifest file
-  del <resource> <name/pattern>   Delete resource(s)
-  cp <src> <dest>                 Copy files to/from pods
-  edit <resource> <name>          Edit resource
-  pf <pod/svc> <local>:<remote>   Port forward
-  types                           List all resource types available to kubectl
-  ls [types] [filter ...]         List resources by type (comma-separated), optionally filter output
-    k ls help                     Show usage and supported types for k ls
-  ns [namespace]                  Switch active namespace (empty to reset to default)
-    k ns help                     Show usage for k ns
-  tail <pod> [container] [lines]  Tail logs for a pod (optionally container), default tail=100 with follow
+  (no args)           List the common types the cluster serves: namespaces, pods,
+                      ipaddresses, services, deployments, statefulsets, ingresses,
+                      configmaps, persistentvolumeclaims, persistentvolumes,
+                      storageclasses, endpointslices
+  <types> [filter]    List the comma-separated types (short names work), keeping
+                      rows that match any filter
+  -A                  Cover all namespaces instead of the current one
+
+Examples:
+  k ls
+  k ls -A
+  k ls po,svc,deploy web api
+EOF
+}
+
+_k_ns_help() {
+  cat <<'EOF'
+Usage: k ns [namespace]
+Commands:
+  (no args)     Print the current namespace
+  <namespace>   Switch the current context to that namespace
+
+Examples:
+  k ns
+  k ns my-namespace
+  k ns default
+EOF
+}
+
+_k_ctx_help() {
+  cat <<'EOF'
+Usage: k ctx [context]
+Commands:
+  (no args)     List contexts, marking the current one
+  <context>     Switch to that context
+
+Examples:
+  k ctx
+  k ctx minikube
+EOF
+}
+
+_k_help() {
+  cat <<'EOF'
+Usage: k <command> [args ...]
+Commands:
+  get <resource> [-A] [pattern ...]     List resources, optionally filtered by patterns
+  ls [types] [-A] [filter ...]          List several resource types at once ('k ls help')
+  desc <resource> <pattern ...>         Describe the matching resources
+  del <resource> <pattern ...>          Delete the matching resources (with confirmation)
+  logs [-f] <pod> [container]           Print a pod's logs; -f follows from the last 100 lines
+  exec <pod> [container] [-- cmd ...]   Run a command in a pod (default: /bin/sh)
+  bash <pod> [container]                Open bash in a pod
+  sh <pod> [container]                  Open sh in a pod
+  events [-A] [pattern ...]             List events, oldest first, optionally filtered
+  top [-A] [pods|nodes]                 Show CPU and memory usage (default: pods)
+  restart <deployment>                  Roll-restart a deployment
+  apply <file>                          Apply a manifest file
+  cp <src> <dest>                       Copy files to or from a pod (pod:path)
+  edit <resource> <name>                Edit a resource in your editor
+  pf <pod/svc> <local>:<remote>         Forward a local port to a pod or service
+  ctx [context]                         List contexts, or switch to one ('k ctx help')
+  ns [namespace]                        Print the current namespace, or switch ('k ns help')
+  types                                 List the resource types kubectl can list
+
+Every command works in the current namespace; -A covers all namespaces.
 
 Examples:
   k get pods
-  k get svc myapp
-  k desc pod mypod
-  k logs mypod
-  k exec mypod
-  k bash mypod
-  k del pod mypod
-  k apply ./deploy.yaml
-  k cp ./file.txt mypod:/tmp/file.txt
-  k edit deployment myapp
-  k pf svc/myapp 8080:80
-  k types
-  k ls
-  k ls po,svc,deployment pod_name_to_filter
-  k ls help
+  k get pods -A web
+  k ls po,svc web
+  k desc pod web
+  k del pod old-job
+  k logs -f web-7d9c
+  k exec web-7d9c -- env
+  k exec web-7d9c sidecar -- ls /tmp
+  k bash web-7d9c
+  k events -A warning
+  k top nodes
+  k pf svc/web 8080:80
   k ns my-namespace
-  k ns help
 EOF
 }
+
 function k() {
-    if [ -z "$1" ] || [ "$1" = "help" ]; then _k_help; return; fi
-    _shorti_require kubectl || return $?
-    case "$1" in
-        get) shift; _k_get "$@";;
-        desc) shift; _k_describe "$@";;
-        logs) shift; _k_logs "$@";;
-        exec) shift; _k_exec "$@";;
-        bash) shift; _k_bash "$@";;
-        sh) shift; _k_sh "$@";;
-        apply) shift; _k_apply "$@";;
-        del) shift; _k_delete "$@";;
-        cp) shift; _k_cp "$@";;
-        edit) shift; _k_edit "$@";;
-        pf) shift; _k_port_forward "$@";;
-        types) _k_types;;
-        ls) shift; _k_ls "$@";;
-        ns) shift; _k_ns "$@";;
-        tail) shift; _k_tail "$@";;
-        ctx) shift; _k_ctx "$@";;
-        top) shift; _k_top "$@";;
-        events) shift; _k_events "$@";;
-        restart) shift; _k_restart "$@";;
-        *) echo "Unknown command: $1" >&2; echo "" >&2; _k_help >&2; return 1;;
-    esac
+  if [ -z "${1:-}" ] || [ "$1" = help ]; then _k_help; return; fi
+  _shorti_require kubectl || return $?
+  local CMD="$1"
+  shift
+  case "$CMD" in
+    get)       _k_get "$@" ;;
+    ls)        _k_ls "$@" ;;
+    desc)      _k_desc "$@" ;;
+    del)       _k_del "$@" ;;
+    logs)      _k_logs "$@" ;;
+    exec)      _k_exec "$@" ;;
+    bash | sh) _k_shell "$CMD" "$@" ;;
+    events)    _k_events "$@" ;;
+    top)       _k_top "$@" ;;
+    restart)   _k_restart "$@" ;;
+    apply)     _k_apply "$@" ;;
+    cp)        _k_cp "$@" ;;
+    edit)      _k_edit "$@" ;;
+    pf)        _k_pf "$@" ;;
+    ctx)       _k_ctx "$@" ;;
+    ns)        _k_ns "$@" ;;
+    types)     kubectl api-resources --verbs=list ;;
+    *)         echo "Unknown command: $CMD" >&2; echo "" >&2; _k_help >&2; return 1 ;;
+  esac
 }

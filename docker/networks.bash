@@ -1,142 +1,125 @@
 # Docker network management shortcut
 
-_n_ls() {
-  if [ -z "$1" ]; then
-    docker network ls --format 'table {{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}'
-    echo "============================================"
-    echo "Found $(docker network ls -q | wc -l) networks."
-  else
-    local PATTERN
-    PATTERN="$(IFS="|"; echo "$*")"
-    docker network ls --format 'table {{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}' | grep -E "^NETWORK|$PATTERN"
-    echo "============================================"
-    echo "Found $(docker network ls --format '{{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}' | grep -cE "$PATTERN") networks."
-  fi
+# Every command selects networks by matching this table, so a pattern picks what `dn ls` shows.
+# CONTAINERS counts running and stopped ones; `docker network ls` has no such field.
+_dn_table() {
+  local -A count=()
+  local net id name driver scope
+  while IFS= read -r net; do [ -n "$net" ] && count[$net]=$(( ${count[$net]:-0} + 1 )); done < <(_dn_used)
+  {
+    printf 'NETWORK ID\tNAME\tDRIVER\tSCOPE\tCONTAINERS\n'
+    while IFS=$'\t' read -r id name driver scope; do
+      printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$driver" "$scope" "${count[$name]:-0}"
+    done < <(docker network ls --format '{{.ID}}{{"\t"}}{{.Name}}{{"\t"}}{{.Driver}}{{"\t"}}{{.Scope}}')
+  } | column -t -s $'\t'
 }
 
-_n_info() {
+_dn_names() { _shorti_keys 2 "$(_dn_table)" networks "$@"; }
+
+# Networks attached to any container, running or stopped.
+_dn_used() { docker ps -a --format '{{.Networks}}' | tr ',' '\n'; }
+
+_dn_ls() { _shorti_print_matches "$(_dn_table)" networks _shorti_color_count "$@"; }
+
+_dn_info() {
   if [ -z "$1" ]; then
-    echo "Which network to inspect? Specify one or more patterns."
+    echo "Which network to inspect? Specify one or more patterns." >&2
     return 1
   fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
   local NETWORKS
-  NETWORKS=$(docker network ls --format '{{.Name}}' | grep -E "$PATTERN")
-  if [ -z "$NETWORKS" ]; then
-    echo "No networks match the pattern."
-    return 1
-  fi
+  NETWORKS=$(_dn_names "$@") || return 1
   while IFS= read -r net; do
     echo "===== Inspecting network: $net ====="
     docker network inspect "$net"
   done <<< "$NETWORKS"
 }
 
-_n_rm() {
-  if [ -z "$1" ]; then
-    echo "Which network to remove? Specify one or more patterns."
-    return 1
-  fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
-  local NETWORKS
-  NETWORKS=$(docker network ls --format '{{.Name}}' | grep -E "$PATTERN")
-  if [ -z "$NETWORKS" ]; then
-    echo "No networks match the pattern."
-    return 1
-  fi
-  local COUNT
-  COUNT=$(echo "$NETWORKS" | wc -l)
-  echo "Removing the following $COUNT networks:"
-  echo "$NETWORKS"
-  read -rp"Do you want to continue? (y/N)?" confirm
-  if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-    echo "$NETWORKS" | xargs -r docker network rm
-    echo "Networks removed."
-  else
-    echo "Operation cancelled."
-  fi
+_dn_rm() {
+  local TABLE ROWS
+  TABLE=$(_dn_table)
+  ROWS=$(_shorti_rows "$TABLE" networks "$@") || return 1
+  _shorti_confirm_rm "$TABLE" networks "$ROWS" _shorti_color_count || return 0
+  awk '{print $2}' <<< "$ROWS" | _shorti_remove networks docker network rm
 }
 
-_n_mk() {
+_dn_mk() {
   if [ -z "$1" ]; then
-    echo "Please specify a network name."
+    echo "Usage: dn mk <name>" >&2
     return 1
   fi
   docker network create "$1"
 }
 
-_n_conn() {
-  if [ -z "$1" ] || [ -z "$2" ]; then
-    echo "Usage: n conn <network> <container ...>"
+# Connect or disconnect ($1) the containers matching the patterns to the one matching network.
+_dn_attach() {
+  local ACTION="$1"
+  if [ -z "$2" ] || [ -z "$3" ]; then
+    echo "Usage: dn ${ACTION:0:4} <network> <container ...>" >&2
     return 1
   fi
-  local NET="$1"
-  shift
-  for c in "$@"; do
-    docker network connect "$NET" "$c"
-  done
+  local NET IDS
+  NET=$(_shorti_key 2 "$(_dn_table)" networks "$2") || return 1
+  shift 2
+  IDS=$(_d_ids "$@") || return 1
+  echo "Running $ACTION for $(_shorti_count "$IDS") containers on $NET..."
+  while IFS= read -r c; do docker network "$ACTION" "$NET" "$c"; done <<< "$IDS"
 }
 
-_n_disc() {
-  if [ -z "$1" ] || [ -z "$2" ]; then
-    echo "Usage: n disc <network> <container ...>"
-    return 1
+# Networks no container references. Docker's predefined ones can't be removed.
+_dn_unused() {
+  docker network ls --format '{{.Name}}' | grep -vxFf <(_dn_used; printf '%s\n' bridge host none)
+}
+
+# Same set as `docker network prune`, but listed first and asked once.
+_dn_prune() {
+  local TABLE ROWS
+  TABLE=$(_dn_table)
+  ROWS=$(_shorti_match "$TABLE" | _shorti_keep_keys 2 "$(_dn_unused)")
+  if [ -z "$ROWS" ]; then
+    echo "No unused networks."
+    return 0
   fi
-  local NET="$1"
-  shift
-  for c in "$@"; do
-    docker network disconnect "$NET" "$c"
-  done
+  _shorti_confirm_rm "$TABLE" networks "$ROWS" _shorti_color_count || return 0
+  awk '{print $2}' <<< "$ROWS" | _shorti_remove networks docker network rm
 }
 
-_n_prune() {
-  read -rp"This will remove all unused networks. Continue? (y/N): " confirm
-  if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-    docker network prune
-  else
-    echo "Operation cancelled."
-  fi
-}
-
-_n_help() {
+_dn_help() {
   cat <<'EOF'
-Usage: n <command> [pattern ...]
+Usage: dn <command> [args ...]
 Commands:
-  ls   [pattern ...]              List networks (filter optional)
-  info [pattern ...]              Inspect one or more networks
-  rm   [pattern ...]              Remove one or more networks (with confirmation)
-  mk   <name>                     Create a new network
-  conn <network> <container ...>  Connect one or more containers to a network
-  disc <network> <container ...>  Disconnect one or more containers from a network
-  prune                           Remove all unused networks (with confirmation)
+  ls    [pattern ...]              List all or matching networks with their container count
+  info  <pattern ...>              Inspect matching networks
+  rm    [pattern ...]              Remove all or matching networks (with confirmation)
+  mk    <name>                     Create a network
+  conn  <network> <container ...>  Connect matching containers to the one matching network
+  disc  <network> <container ...>  Disconnect matching containers from the one matching network
+  prune                            Remove all unused networks (with confirmation)
 
 Examples:
-  n ls
-  n ls mynet bridge
-  n info mynet
-  n rm oldnet tempnet
-  n mk devnet
-  n conn devnet mycontainer1 mycontainer2
-  n disc devnet mycontainer1 mycontainer2
-  n prune
+  dn ls
+  dn ls mynet bridge
+  dn info mynet
+  dn rm oldnet tempnet
+  dn mk devnet
+  dn conn devnet myapp web
+  dn disc devnet myapp web
+  dn prune
 EOF
 }
 
-function n() {
-  if [ -z "$1" ] || [ "$1" == "help" ]; then _n_help; return; fi
+function dn() {
+  if [ -z "$1" ] || [ "$1" == "help" ]; then _dn_help; return; fi
   _shorti_require docker || return $?
   local CMD="$1"
   shift
   case "$CMD" in
-    ls)    _n_ls "$@" ;;
-    info)  _n_info "$@" ;;
-    rm)    _n_rm "$@" ;;
-    mk)    _n_mk "$@" ;;
-    conn)  _n_conn "$@" ;;
-    disc)  _n_disc "$@" ;;
-    prune) _n_prune ;;
-    *)     echo "Unknown command: $CMD" >&2; echo "" >&2; _n_help >&2; return 1 ;;
+    ls)    _dn_ls "$@" ;;
+    info)  _dn_info "$@" ;;
+    rm)    _dn_rm "$@" ;;
+    mk)    _dn_mk "$@" ;;
+    conn)  _dn_attach connect "$@" ;;
+    disc)  _dn_attach disconnect "$@" ;;
+    prune) _dn_prune ;;
+    *)     echo "Unknown command: $CMD" >&2; echo "" >&2; _dn_help >&2; return 1 ;;
   esac
 }

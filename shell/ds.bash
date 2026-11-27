@@ -60,12 +60,6 @@ _ds_old_snap_size() {
   echo "$(_sn_format_bytes "$bytes") in $n"
 }
 
-_ds_confirm() {
-  local reply
-  read -rp "$1 (y/N): " reply
-  [[ $reply == [yY] || $reply == [yY][eE][sS] ]]
-}
-
 # Mounted filesystems, minus the tmpfs/squashfs noise a snap box accumulates.
 _ds_df() {
   df -h -x tmpfs -x devtmpfs -x squashfs -x overlay "$@"
@@ -89,10 +83,10 @@ _ds_reclaimable_rows() {
 }
 
 _ds_usage() {
-  print "**** Reclaimable"
+  _shorti_print "**** Reclaimable"
   _ds_reclaimable_rows | column -t -s $'\t'
   echo ""
-  print "**** Filesystems"
+  _shorti_print "**** Filesystems"
   _ds_df "$@"
 }
 
@@ -103,8 +97,7 @@ _ds_cached_debs() {
 _ds_clean_apt() {
   command -v apt >/dev/null 2>&1 || return 0
   [ -n "$(_ds_cached_debs)" ] || { echo "apt cache: already empty."; return 0; }
-  _ds_confirm "Clear the apt cache$(_ds_label /var/cache/apt/archives)?" ||
-    { echo "Skipped."; return 0; }
+  _shorti_confirm "Clear the apt cache$(_ds_label /var/cache/apt/archives)?" || return 0
   sudo apt clean
 }
 
@@ -125,8 +118,7 @@ _ds_clean_journal() {
     { echo "systemd journal: $(_ds_journal_size) in RAM, no disk to reclaim."; return 0; }
   local keep="$1" flag
   flag=$(_ds_vacuum_flag "$keep")
-  _ds_confirm "Vacuum the journal ($(_ds_journal_size) $(_ds_journal_where)) with $flag=$keep?" ||
-    { echo "Skipped."; return 0; }
+  _shorti_confirm "Vacuum the journal ($(_ds_journal_size) $(_ds_journal_where)) with $flag=$keep?" || return 0
   sudo journalctl "$flag=$keep"
 }
 
@@ -139,8 +131,7 @@ _ds_clean_residual() {
   fi
   echo "Residual configs from removed packages:"
   echo "$packages"
-  _ds_confirm "Purge these $(echo "$packages" | wc -l) leftover configs?" ||
-    { echo "Skipped."; return 0; }
+  _shorti_confirm "Purge these $(echo "$packages" | wc -l) leftover configs?" || return 0
   echo "$packages" | xargs -r sudo apt remove --purge -y
 }
 

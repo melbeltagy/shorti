@@ -32,7 +32,7 @@ _sn_revision_bytes() {
 _sn_print_table() {
   local title="$1" header="$2" rows
   rows=$(cat)
-  [ -n "$title" ] && print "$title"
+  [ -n "$title" ] && _shorti_print "$title"
   if [ -z "$rows" ]; then
     echo "None."
   else
@@ -75,12 +75,6 @@ _sn_size_rows() {
   done
 }
 
-_sn_confirm() {
-  local reply
-  read -rp "$1 (y/N): " reply
-  [[ $reply == [yY] || $reply == [yY][eE][sS] ]]
-}
-
 _sn_remove_revisions() {
   local name rev
   while IFS=$'\t' read -r name rev _; do
@@ -99,8 +93,7 @@ _sn_clean_revisions() {
   total=$(printf '%s\n' "$sized" | _sn_sized_total)
 
   printf '%s\n' "$sized" | _sn_size_rows | _sn_print_table "" $'SNAP\tREVISION\tON DISK'
-  _sn_confirm "Remove $count old revision(s), freeing $(_sn_format_bytes "$total")?" ||
-    { echo "Skipped."; return 0; }
+  _shorti_confirm "Remove $count old revision(s), freeing $(_sn_format_bytes "$total")?" || return 0
   printf '%s\n' "$sized" | _sn_remove_revisions
 }
 
@@ -114,8 +107,7 @@ _sn_clean_orphans() {
     return 0
   fi
   printf '%s\n' "$names"
-  _sn_confirm "Remove $(printf '%s\n' "$names" | wc -l) orphaned snap(s) entirely?" ||
-    { echo "Skipped."; return 0; }
+  _shorti_confirm "Remove $(printf '%s\n' "$names" | wc -l) orphaned snap(s) entirely?" || return 0
   while IFS= read -r name; do
     sudo snap remove --purge "$name"
   done <<< "$names"
@@ -135,8 +127,7 @@ _sn_clean_cache() {
   local bytes
   bytes=$(_sn_cache_bytes)
   [ "$bytes" = "0" ] && { echo "snapd cache: already empty."; return 0; }
-  _sn_confirm "Clear the snapd download cache${bytes:+ ($(_sn_format_bytes "$bytes"))}?" ||
-    { echo "Skipped."; return 0; }
+  _shorti_confirm "Clear the snapd download cache${bytes:+ ($(_sn_format_bytes "$bytes"))}?" || return 0
   sudo find /var/lib/snapd/cache -mindepth 1 -delete
 }
 
@@ -174,35 +165,48 @@ _sn_content_rows() {
 # connected slot is in use and never reported. A free slot whose plug name a
 # disconnected consumer asks for makes the provider stale, not orphaned.
 _sn_provider_status() {
+  # shellcheck disable=SC2034  # wanted is filled and read through namerefs.
   local -A connected=() unplugged=() wanted=()
-  local kind first second state provider slot unused claimed
+  local provider
+  _sn_collect_content connected unplugged wanted
+  for provider in "${!unplugged[@]}"; do
+    [[ -v connected[$provider] ]] && continue
+    _sn_classify_provider "$provider" "${unplugged[$provider]}" wanted
+  done
+}
 
+# Fill the three named maps from _sn_content_rows on stdin: connected providers,
+# each provider's free slots, and the consumers wanting each plug name.
+_sn_collect_content() {
+  local -n _conn="$1" _free="$2" _want="$3"
+  local kind first second state
   while IFS=$'\t' read -r kind first second state; do
     if [ "$kind" = plug ]; then
-      wanted[$first]="${wanted[$first]:+${wanted[$first]} }$second"
+      _want[$first]="${_want[$first]:+${_want[$first]} }$second"
     elif [ "$state" = connected ]; then
-      connected[$first]=1
+      _conn[$first]=1
     else
-      unplugged[$first]="${unplugged[$first]:+${unplugged[$first]} }$second"
+      _free[$first]="${_free[$first]:+${_free[$first]} }$second"
     fi
   done
+}
 
-  for provider in "${!unplugged[@]}"; do
-    [ -n "${connected[$provider]:-}" ] && continue
-    unused=""
-    claimed=""
-    for slot in ${unplugged[$provider]}; do
-      if [ -n "${wanted[$slot]:-}" ]; then
-        claimed=1
-        printf '%s\tstale\t%s\t%s\n' "$provider" "$slot" "${wanted[$slot]}"
-      else
-        unused="${unused:+$unused }$slot"
-      fi
-    done
-    if [ -z "$claimed" ] && [ -n "$unused" ]; then
-      printf '%s\torphan\t%s\t\n' "$provider" "$unused"
+# One provider's free slots: a stale line per slot a disconnected consumer wants,
+# else one orphan line listing them all. $3 names the plug -> consumers map.
+_sn_classify_provider() {
+  local provider="$1" slots="$2" slot unused="" claimed=""
+  local -n _consumers="$3"
+  for slot in $slots; do
+    if [[ -v _consumers[$slot] ]]; then
+      claimed=1
+      printf '%s\tstale\t%s\t%s\n' "$provider" "$slot" "${_consumers[$slot]}"
+    else
+      unused="${unused:+$unused }$slot"
     fi
   done
+  if [ -z "$claimed" ] && [ -n "$unused" ]; then
+    printf '%s\torphan\t%s\t\n' "$provider" "$unused"
+  fi
 }
 
 _sn_orphan_bases() {
@@ -246,8 +250,7 @@ _sn_orphans() {
   echo ""
   printf '%s\n' "$stale" |
     _sn_print_table "**** Wanted but disconnected (not orphans, do not remove)" $'PROVIDER\tSLOT\tCONSUMER'
-  [ -n "$stale" ] && echo "Reconnect with: sudo snap connect <consumer>:<plug> <provider>:<slot>"
-
+  if [ -n "$stale" ]; then echo "Reconnect with: sudo snap connect <consumer>:<plug> <provider>:<slot>"; fi
 }
 
 _sn_help() {

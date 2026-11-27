@@ -1,37 +1,37 @@
 # LXD storage volume management shortcut
 #
-# Storage volumes are scoped to a pool (lxc storage volume ... <pool>). With no
-# pool argument these helpers operate across every pool; pass a pool name to
-# scope to one. Pool-level operations (create/delete pools) live in 'lxp'.
+# Volumes are scoped to a pool, so these take pool and volume names rather than
+# patterns. Pool operations (create, delete) live in 'lxp'.
 
-# Echo the list of pools, one per line.
 _lxv_pools() {
   lxc storage list -c n --format csv
 }
 
+_lxv_table() {
+  {
+    printf 'TYPE\tNAME\tDESCRIPTION\tCONTENT\tUSED BY\tUSAGE\n'
+    lxc storage volume list "$1" -c tndcuU --format csv | _shorti_csv_to_tsv
+  } | column -t -s $'\t'
+}
+
+# Every pool, or the one given. The count goes to stderr so pipes get data only.
 _lxv_ls() {
-  local POOL="$1"
-  shift 2>/dev/null
-  local POOLS
-  if [ -n "$POOL" ]; then
-    POOLS="$POOL"
-  else
-    POOLS=$(_lxv_pools)
-  fi
-  local TOTAL=0
+  local pools pool table total=0
+  pools=${1:-$(_lxv_pools)}
   while IFS= read -r pool; do
     [ -z "$pool" ] && continue
-    echo "===== Volumes in pool: $pool ====="
-    lxc storage volume list "$pool"
-    TOTAL=$((TOTAL + $(lxc storage volume list "$pool" -c n --format csv | wc -l)))
-  done <<< "$POOLS"
-  echo "============================================"
-  echo "Found $TOTAL volumes."
+    _shorti_print "**** Volumes in pool: $pool"
+    table=$(_lxv_table "$pool")
+    echo "$table"
+    total=$((total + $(tail -n +2 <<< "$table" | grep -c .)))
+  done <<< "$pools"
+  echo "============================================" >&2
+  echo "Found $total volumes." >&2
 }
 
 _lxv_info() {
   if [ -z "$1" ] || [ -z "$2" ]; then
-    echo "Usage: lxv info <pool> <volume>"
+    echo "Usage: lxv info <pool> <volume>" >&2
     return 1
   fi
   echo "===== Inspecting volume: $1/$2 ====="
@@ -41,60 +41,33 @@ _lxv_info() {
 
 _lxv_rm() {
   if [ -z "$1" ] || [ -z "$2" ]; then
-    echo "Usage: lxv rm <pool> <volume ...>"
+    echo "Usage: lxv rm <pool> <volume ...>" >&2
     return 1
   fi
-  local POOL="$1"
+  local pool="$1"
   shift
-  local VOLS=("$@")
-  echo "Removing the following ${#VOLS[@]} volumes from pool '$POOL':"
-  printf '%s\n' "${VOLS[@]}"
-  read -rp"Do you want to continue? (y/N)?" confirm
-  if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-    for vol in "${VOLS[@]}"; do
-      echo "Deleting volume: $POOL/$vol"
-      lxc storage volume delete "$POOL" "$vol"
-    done
-    echo "Volumes removed."
-  else
-    echo "Operation cancelled."
-  fi
-}
-
-_lxv_du() {
-  local POOL="$1"
-  local POOLS
-  if [ -n "$POOL" ]; then
-    POOLS="$POOL"
-  else
-    POOLS=$(_lxv_pools)
-  fi
-  while IFS= read -r pool; do
-    [ -z "$pool" ] && continue
-    echo "===== Disk usage in pool: $pool ====="
-    lxc storage volume list "$pool" -c ntU
-  done <<< "$POOLS"
+  echo "Removing the following $# volumes from pool '$pool':"
+  printf '%s\n' "$@"
+  _shorti_confirm || return 0
+  printf '%s\n' "$@" | _shorti_remove volumes -n1 lxc storage volume delete "$pool"
 }
 
 _lxv_help() {
   cat <<'EOF'
 Usage: lxv <command> [args ...]
 Commands:
-  ls   [pool]                List volumes (all pools, or one pool)
-  info <pool> <volume>       Show state and config for a volume
-  rm   <pool> <volume ...>   Delete one or more volumes (with confirmation)
-  du   [pool]                Show volume type, name and disk usage per pool
+  ls   [pool]                List volumes with usage, in every pool or one
+  info <pool> <volume>       Show state and config of a volume
+  rm   <pool> <volume ...>   Delete volumes from a pool (with confirmation)
 
-Notes:
-  Volumes are scoped to a pool, so info/rm need the pool name. Storage pool
-  operations (creating/deleting pools) live in 'lxp'.
+Volumes are scoped to a pool, so info and rm take exact pool and volume names.
+Pool operations (create, delete) live in 'lxp'.
 
 Examples:
   lxv ls
   lxv ls default
-  lxv info default myvol
-  lxv rm default oldvol tempvol
-  lxv du default
+  lxv info default app-data
+  lxv rm default old-data scratch
 EOF
 }
 
@@ -107,7 +80,6 @@ function lxv() {
     ls)   _lxv_ls "$@" ;;
     info) _lxv_info "$@" ;;
     rm)   _lxv_rm "$@" ;;
-    du)   _lxv_du "$@" ;;
     *)    echo "Unknown command: $CMD" >&2; echo "" >&2; _lxv_help >&2; return 1 ;;
   esac
 }

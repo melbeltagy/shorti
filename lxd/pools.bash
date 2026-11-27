@@ -1,99 +1,67 @@
 # LXD storage pool management shortcut
 
-_lxp_ls() {
-  if [ -z "$1" ]; then
-    lxc storage list
-    echo "============================================"
-    echo "Found $(lxc storage list -c n --format csv | wc -l) pools."
-  else
-    local PATTERN OUT
-    PATTERN="$(IFS="|"; echo "$*")"
-    OUT="$(lxc storage list)"
-    { echo "$OUT" | head -n 3; echo "$OUT" | tail -n +4 | grep -E "$PATTERN"; }
-    echo "============================================"
-    echo "Found $(lxc storage list -c n --format csv | grep -cE "$PATTERN") pools."
-  fi
+# Every command selects pools by matching this table, so a pattern picks what `lxp ls` shows.
+# USED BY comes last so rows color by it, like `dn ls`.
+_lxp_table() {
+  {
+    printf 'NAME\tDRIVER\tSOURCE\tDESCRIPTION\tSTATE\tUSED BY\n'
+    lxc storage list -c nDsdSu --format csv | _shorti_csv_to_tsv
+  } | column -t -s $'\t'
 }
+
+_lxp_names() { _shorti_keys 1 "$(_lxp_table)" pools "$@"; }
+
+_lxp_ls() { _shorti_print_matches "$(_lxp_table)" pools _shorti_color_count "$@"; }
 
 _lxp_info() {
   if [ -z "$1" ]; then
-    echo "Which pool to inspect? Specify one or more patterns."
+    echo "Which pool to inspect? Specify one or more patterns." >&2
     return 1
   fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
-  local POOLS
-  POOLS=$(lxc storage list -c n --format csv | grep -E "$PATTERN")
-  if [ -z "$POOLS" ]; then
-    echo "No pools match the pattern."
-    return 1
-  fi
+  local pools pool
+  pools=$(_lxp_names "$@") || return 1
   while IFS= read -r pool; do
-    [ -z "$pool" ] && continue
     echo "===== Inspecting pool: $pool ====="
     lxc storage info "$pool"
     lxc storage show "$pool"
-  done <<< "$POOLS"
+  done <<< "$pools"
 }
 
 _lxp_mk() {
   if [ -z "$1" ] || [ -z "$2" ]; then
-    echo "Usage: lxp mk <pool> <driver> [key=value ...]"
+    echo "Usage: lxp mk <pool> <driver> [key=value ...]" >&2
     return 1
   fi
   lxc storage create "$@"
 }
 
+# `lxc storage delete` takes one pool, hence -n1. A pool still holding volumes is refused.
 _lxp_rm() {
-  if [ -z "$1" ]; then
-    echo "Which pool to remove? Specify one or more patterns."
-    return 1
-  fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
-  local POOLS
-  POOLS=$(lxc storage list -c n --format csv | grep -E "$PATTERN")
-  if [ -z "$POOLS" ]; then
-    echo "No pools match the pattern."
-    return 1
-  fi
-  local COUNT
-  COUNT=$(echo "$POOLS" | wc -l)
-  echo "Removing the following $COUNT pools:"
-  echo "$POOLS"
-  echo "Note: a pool with existing volumes cannot be deleted."
-  read -rp"Do you want to continue? (y/N)?" confirm
-  if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-    while IFS= read -r pool; do
-      [ -z "$pool" ] && continue
-      echo "Deleting pool: $pool"
-      lxc storage delete "$pool"
-    done <<< "$POOLS"
-  else
-    echo "Operation cancelled."
-  fi
+  local table rows
+  table=$(_lxp_table)
+  rows=$(_shorti_rows "$table" pools "$@") || return 1
+  _shorti_confirm_rm "$table" pools "$rows" _shorti_color_count || return 0
+  awk '{print $1}' <<< "$rows" | _shorti_remove pools -n1 lxc storage delete
 }
 
 _lxp_help() {
   cat <<'EOF'
-Usage: lxp <command> [pattern ...]
+Usage: lxp <command> [args ...]
 Commands:
-  ls   [pattern ...]                List storage pools (filter optional)
-  info [pattern ...]                Show usage and config for one or more pools
-  mk   <pool> <driver> [key=val..]  Create a new storage pool
-  rm   [pattern ...]                Delete one or more pools (with confirmation)
+  ls   [pattern ...]                    List all or matching storage pools
+  info <pattern ...>                    Show usage and config of matching pools
+  mk   <pool> <driver> [key=value ...]  Create a storage pool
+  rm   [pattern ...]                    Delete all or matching pools (with confirmation)
 
-Notes:
-  Storage volumes live under 'lxv', not here. A pool that still holds
-  volumes cannot be deleted; remove its volumes first ('lxv rm').
+Volumes live under 'lxv'. A pool that still holds volumes cannot be deleted:
+remove its volumes first ('lxv rm').
 
 Examples:
   lxp ls
-  lxp ls default
   lxp info default
   lxp mk fast dir
   lxp mk pool1 zfs size=20GB
-  lxp rm oldpool
+  lxp rm old-pool
 EOF
 }
 

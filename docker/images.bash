@@ -1,188 +1,165 @@
 # Docker images management function
 
-_i_ls() {
-  if [ -z "$1" ]; then
-    docker image ls -a
-    echo "============================================"
-    echo "Found $(docker image ls -aq 2>/dev/null | wc -l) images."
-  else
-    local PATTERN
-    PATTERN="$(IFS="|"; echo "$*")"
-    docker image ls -a 2>/dev/null | grep -E "^REPOSITORY|$PATTERN"
-    echo "============================================"
-    echo "Found $(docker image ls -a --format '{{.ID}} {{.Repository}} {{.Tag}}' 2>/dev/null | grep -cE "$PATTERN") images."
-  fi
+# Every command selects images by matching this table, so a pattern picks what `di ls` shows.
+_di_table() {
+  docker image ls -a --format 'table {{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.CreatedSince}}\t{{.Size}}\t{{.Containers}}'
 }
 
-_i_pull() {
-  if [ -z "$1" ]; then
-    echo "Pulling all images..."
-    docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | while IFS= read -r img; do
-      echo "Pulling $img ..."
-      docker pull "$img"
-    done
-  else
-    local PATTERN
-    PATTERN="$(IFS="|"; echo "$*")"
-    local IMAGES
-    IMAGES=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' | grep -E "$PATTERN")
-    if [ -z "$IMAGES" ]; then
-      # No local images match. Treat each argument as a concrete image
-      # reference and pull it directly from the registry.
-      echo "No local images match. Pulling as image reference(s)..."
-      local arg
-      for arg in "$@"; do
-        echo "Pulling $arg ..."
-        docker pull "$arg"
-      done
-      return
-    fi
-    echo "Pulling images matching: $PATTERN"
-    while IFS= read -r img; do
-      echo "Pulling $img ..."
-      docker pull "$img"
-    done <<< "$IMAGES"
-  fi
+_di_rows() { _shorti_rows "$(_di_table)" images "$@"; }
+# An image with several tags has one row per tag.
+_di_ids() {
+  local ids
+  ids=$(_shorti_keys 1 "$(_di_table)" images "$@") || return 1
+  awk '!seen[$0]++' <<< "$ids"
 }
 
-_i_rm() {
-  if [ -z "$1" ]; then
-    echo "Which image to delete? Specify one or more patterns."
-    return 1
-  fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
-  local COUNT
-  COUNT=$(docker image ls -a --format '{{.ID}} {{.Repository}} {{.Tag}}' 2>/dev/null | grep -cE "$PATTERN")
-  if [ "$COUNT" -eq 0 ]; then
-    echo "No images match the pattern."
-    return 1
-  fi
-  echo "Removing the following $COUNT images..."
-  docker image ls -a 2>/dev/null | grep -E "^REPOSITORY|$PATTERN"
-  read -rp"Do you want to continue? (y/N)?" confirm
-  if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-    docker image ls -a --format '{{.ID}} {{.Repository}} {{.Tag}}' 2>/dev/null | grep -E "$PATTERN" | awk '{print $1}' | xargs -r docker image rm
-    echo "Images removed."
-  else
-    echo "Operation cancelled."
-  fi
-}
+_di_ls() { _shorti_print_matches "$(_di_table)" images _shorti_color_count "$@"; }
 
-_i_info() {
-  if [ -z "$1" ]; then
-    echo "Which image to inspect? Specify one or more patterns."
-    return 1
-  fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
+_di_pull() {
   local IMAGES
-  IMAGES=$(docker image ls --format '{{.ID}} {{.Repository}} {{.Tag}}' | grep -E "$PATTERN" | awk '{print $1}')
-  if [ -z "$IMAGES" ]; then
-    echo "No images match the pattern."
+  IMAGES=$(_shorti_match "$(_di_table)" "$@" | awk '$2 != "<none>" && $3 != "<none>" {print $2 ":" $3}')
+  if [ -z "$IMAGES" ] && [ $# -gt 0 ]; then
+    # No local images match. Treat each argument as a concrete image
+    # reference and pull it directly from the registry.
+    echo "No local images match. Pulling as image reference(s)..."
+    IMAGES=$(printf '%s\n' "$@")
+  fi
+  while IFS= read -r img; do
+    [ -z "$img" ] && continue
+    echo "Pulling $img ..."
+    docker pull "$img"
+  done <<< "$IMAGES"
+}
+
+_di_rm() {
+  local TABLE ROWS
+  TABLE=$(_di_table)
+  ROWS=$(_shorti_rows "$TABLE" images "$@") || return 1
+  _shorti_confirm_rm "$TABLE" images "$ROWS" _shorti_color_count || return 0
+  _di_refs <<< "$ROWS" | _shorti_remove images docker image rm
+}
+
+# What to pass to `docker image rm` for table rows on stdin.
+# repo:tag only untags (the image goes with its last tag); untagged rows have only an ID.
+_di_refs() {
+  awk '{ref = ($2 == "<none>" || $3 == "<none>") ? $1 : $2 ":" $3} !seen[ref]++ {print ref}'
+}
+
+_di_info() {
+  if [ -z "$1" ]; then
+    echo "Which image to inspect? Specify one or more patterns." >&2
     return 1
   fi
+  local IMAGES
+  IMAGES=$(_di_ids "$@") || return 1
   while IFS= read -r img; do
     echo "===== Inspecting image: $img ====="
     docker image inspect "$img"
   done <<< "$IMAGES"
 }
 
-_i_who() {
-  local IMAGES
-  if [ -z "$1" ]; then
-    IMAGES=$(docker image ls --format '{{.ID}}|{{.Repository}}:{{.Tag}}' | grep -v ':<none>')
-  else
-    local PATTERN
-    PATTERN="$(IFS="|"; echo "$*")"
-    IMAGES=$(docker image ls --format '{{.ID}}|{{.Repository}}:{{.Tag}}' | grep -v ':<none>' | grep -E "$PATTERN")
-  fi
-  if [ -z "$IMAGES" ]; then
-    echo "No images match."
-    return 1
-  fi
-  {
-    printf 'IMAGE\tCONTAINER\tSTATUS\n'
-    while IFS='|' read -r id label; do
-      local rows
-      rows=$(docker ps -a --filter ancestor="$id" --format '{{.Names}}	{{.Status}}')
-      if [ -z "$rows" ]; then
-        printf '%s\t(unused)\t\n' "$label"
-      else
-        while IFS= read -r row; do
-          printf '%s\t%s\n' "$label" "$row"
-        done <<< "$rows"
-      fi
-    done <<< "$IMAGES"
-  } | column -t -s $'\t'
+# "<short image ID> <TAB> container <TAB> state" for every container. Matched by exact
+# image ID: `docker ps --filter ancestor=` also counts images built FROM the image.
+_di_container_images() {
+  docker ps -aq | xargs -r docker inspect --format '{{slice .Image 7 19}}{{"\t"}}{{slice .Name 1}}{{"\t"}}{{.State.Status}}'
 }
 
-_i_hist() {
+# One line per table row and container using it, "(unused)" when none does.
+# Untagged images are labelled by their ID.
+_di_who_rows() {
+  local id repo tag label hits hit
+  while read -r id repo tag _; do
+    label="$repo:$tag"
+    [ "$repo" = "<none>" ] && label=$id
+    hits=$(awk -F'\t' -v id="$id" '$1 == id {print $2 "\t" $3}' <<< "$2")
+    if [ -z "$hits" ]; then printf '%s\t(unused)\n' "$label"; continue; fi
+    while IFS= read -r hit; do printf '%s\t%s\n' "$label" "$hit"; done <<< "$hits"
+  done <<< "$1"
+}
+
+_di_who() {
+  local ROWS USED
+  ROWS=$(_di_rows "$@") || return 1
+  USED=$(_di_container_images)
+  { printf 'IMAGE\tCONTAINER\tSTATE\n'; _di_who_rows "$ROWS" "$USED"; } | column -t -s $'\t' | _shorti_color_who
+}
+
+_di_hist() {
   if [ -z "$1" ]; then
-    echo "Which image? Specify one or more patterns."
+    echo "Which image? Specify one or more patterns." >&2
     return 1
   fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
   local IMAGES
-  IMAGES=$(docker image ls --format '{{.ID}} {{.Repository}} {{.Tag}}' | grep -E "$PATTERN" | awk '{print $1}')
-  if [ -z "$IMAGES" ]; then
-    echo "No images match the pattern."
-    return 1
-  fi
+  IMAGES=$(_di_ids "$@") || return 1
   while IFS= read -r img; do
     echo "===== History for image: $img ====="
     docker history "$img"
   done <<< "$IMAGES"
 }
 
-_i_prune() {
-  read -rp"This will remove all unused images. Continue? (y/N): " confirm
-  if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-    docker image prune
-  else
-    echo "Operation cancelled."
+_di_build() {
+  if [ -z "$1" ]; then
+    echo "Which tag? Usage: di build <tag>" >&2
+    return 1
   fi
+  docker build -t "$1" .
 }
 
-_i_help() {
+# Not `docker image prune`: by default it removes only dangling (untagged) images.
+# This removes every image no container uses, tagged ones included, after listing them.
+_di_prune() {
+  local TABLE ROWS
+  TABLE=$(_di_table)
+  ROWS=$(_shorti_match "$TABLE" | awk '$NF == 0')
+  if [ -z "$ROWS" ]; then
+    echo "No unused images."
+    return 0
+  fi
+  _shorti_confirm_rm "$TABLE" images "$ROWS" _shorti_color_count || return 0
+  _di_refs <<< "$ROWS" | _shorti_remove images docker image rm
+}
+
+_di_help() {
   cat <<'EOF'
-Usage: i <command> [pattern ...]
+Usage: di <command> [args ...]
 Commands:
-  ls   [pattern ...]   List images (filter optional)
-  pull [pattern ...]   Re-pull local images matching pattern (no arg = all);
-                       if none match, pull the argument(s) as image refs
-  rm   [pattern ...]   Remove matching images (with confirmation)
-  info [pattern ...]   Inspect matching images
-  who  [pattern ...]   Show containers using each matching image
-  hist [pattern ...]   Show layer history for matching images
-  prune                Remove unused images (with confirmation)
+  ls    [pattern ...]   List all or matching images
+  pull  [pattern ...]   Re-pull local images matching pattern (no arg = all);
+                        if none match, pull the argument(s) as image refs
+  rm    [pattern ...]   Remove all or matching tags, untagged images by ID (with confirmation)
+  info  <pattern ...>   Inspect matching images
+  who   [pattern ...]   List the containers using each matching image
+  hist  <pattern ...>   Show layer history for matching images
+  build <tag>           Build ./Dockerfile into an image tagged <tag>
+  prune                 Remove every image no container uses, tagged ones too (with confirmation)
 
 Examples:
-  i ls
-  i ls ubuntu alpine
-  i pull ubuntu alpine
-  i rm oldimage tempimage
-  i info myimage
-  i who postgres
-  i hist niis/xroad
-  i prune
+  di ls
+  di ls ubuntu alpine
+  di pull ubuntu alpine
+  di rm oldimage tempimage
+  di info myimage
+  di who postgres
+  di hist myimage
+  di build myapp:dev
+  di prune
 EOF
 }
 
-function i() {
-  if [ -z "$1" ] || [ "$1" == "help" ]; then _i_help; return; fi
+function di() {
+  if [ -z "$1" ] || [ "$1" == "help" ]; then _di_help; return; fi
   _shorti_require docker || return $?
   local CMD="$1"
   shift
   case "$CMD" in
-    ls)    _i_ls "$@" ;;
-    pull)  _i_pull "$@" ;;
-    rm)    _i_rm "$@" ;;
-    info)  _i_info "$@" ;;
-    who)   _i_who "$@" ;;
-    hist)  _i_hist "$@" ;;
-    prune) _i_prune ;;
-    *)     echo "Unknown command: $CMD" >&2; echo "" >&2; _i_help >&2; return 1 ;;
+    ls)    _di_ls "$@" ;;
+    pull)  _di_pull "$@" ;;
+    rm)    _di_rm "$@" ;;
+    info)  _di_info "$@" ;;
+    who)   _di_who "$@" ;;
+    hist)  _di_hist "$@" ;;
+    build) _di_build "$@" ;;
+    prune) _di_prune ;;
+    *)     echo "Unknown command: $CMD" >&2; echo "" >&2; _di_help >&2; return 1 ;;
   esac
 }

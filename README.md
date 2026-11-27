@@ -1,6 +1,6 @@
 # shorti <!-- omit in toc -->
 
-Terser shell shortcuts for the tools you use daily: Docker, Docker Compose, Kubernetes, LXD, git, and snap. Each tool lives in its own folder with its own README and a single dispatcher function (`d`, `i`, `v`, `n`, `dc`, `k`, `lx`, `lxi`, `lxv`, `lxn`, `lxp`, `sn`, `ds`), alongside a `shell/` folder for system upkeep.
+Terser shell shortcuts for the tools you use daily: Docker, Docker Compose, Kubernetes, minikube, LXD, Gradle, git, apt and snap, one folder per tool.
 
 > [!NOTE]
 > Every shorti command is a thin shortcut on top of an existing CLI (`docker`, `kubectl`, `lxc`, `git`, `apt`, `snap`, ...). The goal is to type less, not to replace those tools. If you need a flag or behavior that isn't wrapped, drop down to the underlying command.
@@ -16,25 +16,31 @@ Terser shell shortcuts for the tools you use daily: Docker, Docker Compose, Kube
 ## What's included
 
 - [`compose/`](compose/README.md): `dc` wrapper over `docker compose`
-- [`docker/`](docker/README.md): `d` (containers), `i` (images), `v` (volumes), `n` (networks)
-- [`github/`](github/README.md): `g` wrapper over `git` (incl. `g prune`)
+- [`docker/`](docker/README.md): `d` (containers), `di` (images), `dv` (volumes), `dn` (networks), `dsys` (system: df, info, events, prune, store)
+- [`git/`](git/README.md): `g` (alias for `git`), `gg` (delete local branches whose upstream is gone)
+- [`gradle/`](gradle/README.md): `gw` (alias for the project's `./gradlew`), `gwu` (update Gradle and the wrapper)
 - [`k8s/`](k8s/README.md): `k` wrapper over `kubectl`
+- [`minikube/`](minikube/README.md): `mk` wrapper over `minikube`, including updating the binary itself
 - [`lxd/`](lxd/README.md): `lx` (containers), `lxi` (images), `lxv` (volumes), `lxn` (networks), `lxp` (storage pools) over `lxc`
-- [`shell/`](shell/README.md): `sn` (snap: refresh, orphan report, cleanup), `ds` (disk space: usage and cleanup), `aup` (apt + snap system update), plus shared helpers and aliases
+- [`shell/`](shell/README.md): `sn` (snap: refresh, orphan report, cleanup), `ds` (disk space: usage and cleanup), `pkgup` (apt + snap update), plus a few aliases
+- [`lib/`](lib/helpers.bash): shared helpers the commands build on, nothing to type
 
 Each helper accepts `help` as its first arg (e.g. `d help`, `k help`) and prints its own command list with examples. Run `shorti` to see all available helpers at a glance.
 
 ## Prerequisites
 
-- bash 4+ (`dc ls` uses associative arrays)
+- Linux, bash 4.3+
 - `column`, for the aligned tables
 - The CLI each helper wraps, with access to whatever it talks to:
   - `docker`, with permission to reach the daemon
   - `kubectl`, configured against a cluster
+  - `minikube`, with a driver available
   - `lxc`, with your user in the `lxd` group
   - `git`
-  - `apt`, and optionally `snap`. The `shell/` helpers are Linux only: there is no apt, snap or systemd on macOS.
-- Extras specific to one helper: [compose](compose/README.md#prerequisites), [shell](shell/README.md#prerequisites)
+  - `apt`, and optionally `snap`
+- Extras specific to one helper: [compose](compose/README.md#prerequisites), [gradle](gradle/README.md#prerequisites), [minikube](minikube/README.md#prerequisites), [shell](shell/README.md#prerequisites)
+
+Names like `d`, `g`, `gg` and `o` are short and global, so an alias or function from your own dotfiles can override them (or the other way round). `type d` shows which one wins.
 
 ## Setup
 
@@ -60,11 +66,15 @@ git clone https://github.com/melbeltagy/shorti ~/shorti
 ~/shorti/setup/apply.bash
 ```
 
-Both paths end in the same place: the setup is idempotent and uses no hardcoded paths. Clone wherever you like and `setup/apply.bash` figures out its own location. It appends a small marker block to `~/.bashrc` that sources every `<tool>/*.bash` file in the repo. Open a new terminal afterwards (or run `source ~/.bashrc`).
+Both paths end in the same place. Clone wherever you like and `setup/apply.bash` figures out its own location. It writes a small marker block to `~/.bashrc` that sources every `<tool>/*.bash` file in the repo, replacing the block on every run, so re-running it after moving the clone repairs the path. It refuses to run on bash older than 4.3 or when your login shell isn't bash. Open a new terminal afterwards (or run `source ~/.bashrc`).
 
 ## Uninstall
 
-Delete the block between `# >>> shorti >>>` and `# <<< shorti <<<` in `~/.bashrc`, then open a new terminal.
+```bash
+~/shorti/setup/apply.bash --uninstall
+```
+
+Removes the block from `~/.bashrc` (keeping a copy as `~/.bashrc.shorti.bak`). Open a new terminal, then delete the clone.
 
 ## License
 

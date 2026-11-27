@@ -10,20 +10,26 @@
 
 set -e
 
-REPO_URL="${SHORTI_REPO:-https://github.com/melbeltagy/shorti}"
-INSTALL_DIR="${SHORTI_DIR:-$HOME/shorti}"
+# Everything runs from main, called on the last line: a download cut off midway
+# defines nothing callable, so `curl | bash` cannot run half a script.
+main() {
+  local repo_url="${SHORTI_REPO:-https://github.com/melbeltagy/shorti}"
+  local install_dir="${SHORTI_DIR:-$HOME/shorti}"
 
-if ! command -v git >/dev/null 2>&1; then
-  echo "Error: git is required but not installed." >&2
-  exit 1
-fi
+  if ! command -v git >/dev/null 2>&1; then
+    echo "Error: git is required but not installed." >&2
+    exit 1
+  fi
 
-if [ -d "$INSTALL_DIR/.git" ]; then
-  echo "shorti already installed at $INSTALL_DIR. Updating..."
-  git -C "$INSTALL_DIR" pull --ff-only
-else
-  echo "Cloning shorti to $INSTALL_DIR ..."
-  git clone "$REPO_URL" "$INSTALL_DIR"
-fi
+  if [ -d "$install_dir/.git" ]; then
+    echo "shorti already installed at $install_dir. Updating..."
+    git -C "$install_dir" pull --ff-only
+  else
+    echo "Cloning shorti to $install_dir ..."
+    git clone "$repo_url" "$install_dir"
+  fi
 
-bash "$INSTALL_DIR/setup/apply.bash"
+  bash "$install_dir/setup/apply.bash"
+}
+
+main "$@"

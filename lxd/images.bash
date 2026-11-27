@@ -1,96 +1,63 @@
 # LXD image management shortcut
 
-_lxi_ls() {
-  if [ -z "$1" ]; then
-    lxc image list
-    echo "============================================"
-    echo "Found $(lxc image list -c f --format csv | wc -l) images."
-  else
-    local PATTERN OUT
-    PATTERN="$(IFS="|"; echo "$*")"
-    OUT="$(lxc image list)"
-    { echo "$OUT" | head -n 3; echo "$OUT" | tail -n +4 | grep -E "$PATTERN"; }
-    echo "============================================"
-    echo "Found $(lxc image list -c lfd --format csv | grep -cE "$PATTERN") images."
-  fi
+# Every command selects images by matching this table, so a pattern picks what `lxi ls` shows.
+# Fingerprint first: it is the key every other command acts on.
+_lxi_table() {
+  {
+    printf 'FINGERPRINT\tALIAS\tDESCRIPTION\tARCH\tTYPE\tSIZE\tUPLOADED\n'
+    lxc image list -c fldatsu --format csv | _shorti_csv_to_tsv
+  } | column -t -s $'\t'
 }
+
+_lxi_ids() { _shorti_keys 1 "$(_lxi_table)" images "$@"; }
+
+_lxi_ls() { _shorti_print_matches "$(_lxi_table)" images cat "$@"; }
 
 _lxi_info() {
   if [ -z "$1" ]; then
-    echo "Which image to inspect? Specify one or more patterns."
+    echo "Which image to inspect? Specify one or more patterns." >&2
     return 1
   fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
-  local IMAGES
-  IMAGES=$(lxc image list -c lfd --format csv | grep -E "$PATTERN" | cut -d, -f2)
-  if [ -z "$IMAGES" ]; then
-    echo "No images match the pattern."
-    return 1
-  fi
+  local images img
+  images=$(_lxi_ids "$@") || return 1
   while IFS= read -r img; do
-    [ -z "$img" ] && continue
     echo "===== Inspecting image: $img ====="
     lxc image info "$img"
-  done <<< "$IMAGES"
+  done <<< "$images"
 }
 
 _lxi_rm() {
-  if [ -z "$1" ]; then
-    echo "Which image to delete? Specify one or more patterns."
-    return 1
-  fi
-  local PATTERN
-  PATTERN="$(IFS="|"; echo "$*")"
-  local IMAGES
-  IMAGES=$(lxc image list -c lfd --format csv | grep -E "$PATTERN" | cut -d, -f2)
-  if [ -z "$IMAGES" ]; then
-    echo "No images match the pattern."
-    return 1
-  fi
-  local COUNT
-  COUNT=$(echo "$IMAGES" | wc -l)
-  echo "Removing the following $COUNT images..."
-  lxc image list | grep -E "$PATTERN"
-  read -rp"Do you want to continue? (y/N)?" confirm
-  if [[ $confirm == [yY] || $confirm == [yY][eE][sS] ]]; then
-    while IFS= read -r img; do
-      [ -z "$img" ] && continue
-      echo "Deleting image: $img"
-      lxc image delete "$img"
-    done <<< "$IMAGES"
-    echo "Images removed."
-  else
-    echo "Operation cancelled."
-  fi
+  local table rows
+  table=$(_lxi_table)
+  rows=$(_shorti_rows "$table" images "$@") || return 1
+  _shorti_confirm_rm "$table" images "$rows" || return 0
+  awk '{print $1}' <<< "$rows" | _shorti_remove images lxc image delete
 }
 
 _lxi_pull() {
   if [ -z "$1" ]; then
-    echo "Usage: lxi pull <image> [remote]"
-    echo "Copies an image from a remote (default 'images:') into the local store."
+    echo "Usage: lxi pull <image> [remote]" >&2
     return 1
   fi
-  local IMAGE="$1"
-  local REMOTE="${2:-images}"
-  echo "Copying ${REMOTE}:${IMAGE} into the local image store..."
-  lxc image copy "${REMOTE}:${IMAGE}" local:
+  local image="$1" remote="${2:-images}"
+  echo "Copying ${remote}:${image} into the local image store..."
+  lxc image copy "${remote}:${image}" local:
 }
 
 _lxi_help() {
   cat <<'EOF'
-Usage: lxi <command> [pattern ...]
+Usage: lxi <command> [args ...]
 Commands:
-  ls   [pattern ...]        List images (filter optional)
-  info [pattern ...]        Show info for matching images
-  rm   [pattern ...]        Delete matching images (with confirmation)
-  pull <image> [remote]     Copy an image from a remote (default 'images:')
+  ls   [pattern ...]      List all or matching images
+  info <pattern ...>      Show details of matching images
+  rm   [pattern ...]      Delete all or matching images (with confirmation)
+  pull <image> [remote]   Copy an image from a remote into the local store (default remote 'images')
 
 Examples:
   lxi ls
-  lxi ls ubuntu 24.04
+  lxi ls ubuntu alpine
   lxi info ubuntu
-  lxi rm 5aa497 oldimage
+  lxi rm alpine
   lxi pull ubuntu/24.04
   lxi pull alpine/edge images
 EOF
