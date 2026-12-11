@@ -25,7 +25,7 @@ Run '<cmd> help' for the full command list of any tool.
   gg       git gone branches     (delete local branches whose remote is gone)
   sn       snap                  (up, orphans, clean)
   ds       disk space            (usage, top, clean [sudo])
-  pkgup    apt + snap update, autoremove, clean, reboot check [sudo]
+  pkgup    apt + snap + claude update, autoremove, clean, reboot check [sudo]
 
 [sudo] marks commands that need root.
 LIST

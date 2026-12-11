@@ -2,7 +2,7 @@
 
 System upkeep for an apt + snap box, plus the `shorti` list and a few aliases. The shared helpers the other folders build on live in [`lib/`](../lib/helpers.bash). `[sudo]` in any help output marks a command that needs root.
 
-- **`pkgup`** full update: `apt update`, `upgrade`, `autoremove --purge`, `clean`, then, when snapd is present, `snap refresh` and `sn clean` (which asks before each of its stages), then a reboot-required check. It stops at the first step that fails, and stays on `upgrade` rather than `full-upgrade` so an unattended `-y` never removes packages.
+- **`pkgup`** full update: `apt update`, `upgrade`, `autoremove --purge`, `clean`, then, when snapd is present, `snap refresh` and `sn clean` (which asks before each of its stages), then `claude update` when Claude Code is installed, then a reboot-required check. It stops at the first step that fails, and stays on `upgrade` rather than `full-upgrade` so an unattended `-y` never removes packages.
 - **`sn`** snap: `up` (refresh), `orphans` (report), `clean` (old revisions, orphans, cache)
 - **`ds`** disk space: `usage` (free space and what is reclaimable), `top` (ncdu), `clean`
 - **`shorti`** lists every helper in the repo

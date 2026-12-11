@@ -1,4 +1,4 @@
-# pkgup: apt and snap updates in one go, stopping at the first step that fails.
+# pkgup: apt, snap and Claude Code updates in one go, stopping at the first step that fails.
 
 # `upgrade`, not `full-upgrade`: with -y in play we don't want removals unprompted.
 # `clean`, not `autoclean`: autoclean only drops .debs the repos no longer carry.
@@ -22,6 +22,13 @@ _pkgup_snap() {
   _sn_clean
 }
 
+# Claude Code is optional too; it updates itself, so no sudo.
+_pkgup_claude() {
+  _shorti_require claude 2>/dev/null || return 0
+  _shorti_print "**** Updating Claude Code..."
+  claude update
+}
+
 _pkgup_reboot_check() {
   [ -f /var/run/reboot-required ] || return 0
   _shorti_print "**** Reboot required."
@@ -31,6 +38,7 @@ _pkgup_reboot_check() {
 _pkgup_run() {
   _pkgup_apt || return $?
   _pkgup_snap || return $?
+  _pkgup_claude || return $?
   _shorti_print "**** System update complete."
   _pkgup_reboot_check
 }
@@ -39,9 +47,10 @@ _pkgup_help() {
   cat <<'EOF'
 Usage: pkgup [help]
 Commands:
-  (none)   Update apt packages, then snaps when snapd is installed     [sudo]
+  (none)   Update apt packages, then snaps and Claude Code when installed   [sudo]
            (apt update, upgrade, autoremove --purge, clean, then
-           snap refresh and 'sn clean', which asks before each stage)
+           snap refresh and 'sn clean', which asks before each stage,
+           then 'claude update')
   help     Show this help
 
 Stops at the first step that fails. [sudo] needs root.

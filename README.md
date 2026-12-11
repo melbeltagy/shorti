@@ -22,7 +22,7 @@ Terser shell shortcuts for the tools you use daily: Docker, Docker Compose, Kube
 - [`k8s/`](k8s/README.md): `k` wrapper over `kubectl`
 - [`minikube/`](minikube/README.md): `mk` wrapper over `minikube`, including updating the binary itself
 - [`lxd/`](lxd/README.md): `lx` (containers), `lxi` (images), `lxv` (volumes), `lxn` (networks), `lxp` (storage pools) over `lxc`
-- [`shell/`](shell/README.md): `sn` (snap: refresh, orphan report, cleanup), `ds` (disk space: usage and cleanup), `pkgup` (apt + snap update), plus a few aliases
+- [`shell/`](shell/README.md): `sn` (snap: refresh, orphan report, cleanup), `ds` (disk space: usage and cleanup), `pkgup` (apt, snap and Claude Code update), plus a few aliases
 - [`lib/`](lib/helpers.bash): shared helpers the commands build on, nothing to type
 
 Each helper accepts `help` as its first arg (e.g. `d help`, `k help`) and prints its own command list with examples. Run `shorti` to see all available helpers at a glance.
