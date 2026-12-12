@@ -1,0 +1,124 @@
+{
+  "$schema": "https://raw.githubusercontent.com/JanDeDobbeleer/oh\u002dmy\u002dposh/main/themes/schema.json",
+  "version": 4,
+  "final_space": true,
+  "palette": {
+    "bg": "#282a36",
+    "fg": "#f8f8f2",
+    "current\u002dline": "#44475a",
+    "cyan": "#8be9fd",
+    "green": "#50fa7b",
+    "orange": "#ffb86c",
+    "pink": "#ff79c6",
+    "purple": "#bd93f9",
+    "red": "#ff5555",
+    "yellow": "#f1fa8c"
+  },
+  "blocks": [
+    {
+      "type": "prompt",
+      "alignment": "left",
+      "segments": [
+        {
+          "type": "session",
+          "style": "powerline",
+          "powerline_symbol": "",
+          "foreground": "p:bg",
+          "background": "p:purple",
+          "template": " {{ .UserName }}@{{ .HostName }} "
+        },
+        {
+          "type": "text",
+          "style": "powerline",
+          "powerline_symbol": "",
+          "foreground": "p:bg",
+          "background": "p:pink",
+          "template": "{{ if gt .SHLVL 1 }}  {{ .SHLVL }} {{ end }}"
+        },
+        {
+          "type": "path",
+          "style": "powerline",
+          "powerline_symbol": "",
+          "foreground": "p:bg",
+          "background": "p:cyan",
+          "template": " {{ .Path }} ",
+          "options": {
+            "style": "full"
+          }
+        },
+        {
+          "type": "git",
+          "style": "powerline",
+          "powerline_symbol": "",
+          "foreground": "p:bg",
+          "background": "p:fg",
+          "template": " {{ .UpstreamIcon }}{{ .HEAD }}{{ if .BranchStatus }} {{ .BranchStatus }}{{ end }} ",
+          "options": {
+            "branch_icon": " ",
+            "branch_ahead_icon": "⇡",
+            "branch_behind_icon": "⇣",
+            "branch_identical_icon": "",
+            "branch_gone_icon": ""
+          }
+        },
+        {
+          "type": "git",
+          "style": "powerline",
+          "powerline_symbol": "",
+          "foreground": "p:bg",
+          "background": "p:green",
+          "background_templates": [
+            "{{ if or (gt .Working.Unmerged 0) (gt .Staging.Unmerged 0) }}p:red{{ end }}",
+            "{{ if or .Working.Changed .Staging.Changed }}p:orange{{ end }}"
+          ],
+          "template": " {{ if or .Working.Changed .Staging.Changed }}{{ if .Staging.Changed }}+{{ add .Staging.Added .Staging.Modified .Staging.Deleted }} {{ end }}{{ if or (gt .Working.Modified 0) (gt .Working.Deleted 0) }}~{{ add .Working.Modified .Working.Deleted }} {{ end }}{{ if gt .Working.Untracked 0 }}?{{ .Working.Untracked }} {{ end }}{{ if gt .Working.Unmerged 0 }}!{{ .Working.Unmerged }} {{ end }}{{ else }}✔ {{ end }}"
+        },
+        {
+          "type": "executiontime",
+          "style": "powerline",
+          "powerline_symbol": "",
+          "foreground": "p:bg",
+          "background": "p:yellow",
+          "template": "  {{ .FormattedMs }} ",
+          "options": {
+            "threshold": 2000,
+            "style": "austin"
+          }
+        },
+        {
+          "type": "time",
+          "style": "powerline",
+          "powerline_symbol": "",
+          "foreground": "p:fg",
+          "background": "p:current\u002dline",
+          "template": " {{ .CurrentDate | date .Format }} ",
+          "options": {
+            "time_format": "15:04"
+          }
+        }
+      ]
+    },
+    {
+      "type": "prompt",
+      "alignment": "left",
+      "newline": true,
+      "segments": [
+        {
+          "type": "status",
+          "style": "plain",
+          "foreground": "p:red",
+          "template": "✘ {{ .Code }} "
+        },
+        {
+          "type": "text",
+          "style": "plain",
+          "foreground": "p:green",
+          "foreground_templates": [
+            "{{ if gt .Code 0 }}p:red{{ end }}"
+          ],
+          "template": "❯"
+        }
+      ]
+    }
+  ]
+}

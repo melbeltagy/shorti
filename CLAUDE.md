@@ -1,6 +1,6 @@
 # shorti conventions
 
-Shell helpers sourced into `~/.bashrc`. Each folder wraps one CLI; `setup/apply.bash` sources every `<folder>/*.bash`. Two folders wrap no CLI: `lib/` holds the shared `_shorti_*` helpers every command builds on, and `scripts/` holds repo checks (never sourced).
+Shell helpers sourced into `~/.bashrc`. Each folder wraps one CLI; `setup/apply.bash` sources every `<folder>/*.bash`. Three folders wrap no CLI: `lib/` holds the shared `_shorti_*` helpers every command builds on, `scripts/` holds repo checks (never sourced), and `oh-my-posh/` loads the prompt theme (no command, so no help and no `shorti` entry).
 
 ## Functions
 
